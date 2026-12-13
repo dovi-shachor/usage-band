@@ -20,6 +20,4 @@ claude plugin install usage-band --marketplace dovi-shachor/usage-band
 
 לאשר `y` להוספת המרקטפלייס, ולבחור את ההיקף user. הפס יופיע בכל סשן חדש, גם באפליקציית הדסקטופ.
 
-The repository is private: you need access on GitHub, and a git credential for github.com on your computer (`gh auth login`, then `gh auth setup-git`).
-
 עדכון / Update: `claude plugin update usage-band`
