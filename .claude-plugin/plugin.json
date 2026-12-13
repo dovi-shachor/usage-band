@@ -1,0 +1,6 @@
+{
+  "name": "usage-band",
+  "version": "0.1.0",
+  "description": "A thin colored row above the prompt: context fill and the account's 5-hour and weekly limits.",
+  "types": "./types/index.d.ts"
+}

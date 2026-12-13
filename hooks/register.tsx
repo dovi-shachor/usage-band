@@ -1,0 +1,182 @@
+import { atom, read, update } from 'claude-code'
+import type { Register } from 'claude-code'
+
+import type { Limit, Reading } from '../types'
+
+const reading = atom({ plugin: 'usage-band', key: 'reading' } as const, null)
+
+const GREEN = '#2e9e5b'
+const AMBER = '#d98e00'
+const RED = '#d9382e'
+
+// Right-to-left isolate, so a Hebrew label with digits reads in order inside a left-to-right row.
+const rtl = (text: string) => `⁧${text}⁩`
+
+const LABELS: Record<string, string> = {
+  five_hour: 'חמש שעות',
+  seven_day: 'שבועי',
+  seven_day_opus: 'שבועי Opus',
+  seven_day_sonnet: 'שבועי Sonnet',
+  spend_limit: 'תקרת הוצאה',
+}
+
+const ORDER = ['five_hour', 'seven_day']
+
+const rank = (kind: string) => {
+  const at = ORDER.indexOf(kind)
+
+  return at === -1 ? ORDER.length : at
+}
+
+const tone = (percent: number, amberAt: number, redAt: number) =>
+  percent >= redAt ? RED : percent >= amberAt ? AMBER : GREEN
+
+const CELLS = 5
+
+const bar = (percent: number) => {
+  const filled = Math.max(0, Math.min(CELLS, Math.round((percent / 100) * CELLS)))
+
+  return { on: '▰'.repeat(filled), off: '▱'.repeat(CELLS - filled) }
+}
+
+const DAYS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳']
+
+// The day of the month of a month's last Sunday (month 0-based).
+const lastSunday = (year: number, month: number) => {
+  const last = new Date(Date.UTC(year, month + 1, 0))
+
+  return last.getUTCDate() - last.getUTCDay()
+}
+
+// Israel's hours ahead of UTC: 3 in summer time, which runs from the Friday before the
+// last Sunday of March at 02:00 to the last Sunday of October at 02:00; otherwise 2.
+const israelOffset = (ms: number) => {
+  const year = new Date(ms).getUTCFullYear()
+  const start = Date.UTC(year, 2, lastSunday(year, 2) - 2, 0)
+  const end = Date.UTC(year, 9, lastSunday(year, 9) - 1, 23)
+
+  return ms >= start && ms < end ? 3 : 2
+}
+
+// Israel's wall clock for a moment, to be read with the getUTC* methods.
+const israel = (ms: number) => new Date(ms + israelOffset(ms) * 3600000)
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+const resetAt = (resetsAt: string | undefined, now: number) => {
+  if (!resetsAt) {
+    return ''
+  }
+
+  const at = Date.parse(resetsAt)
+
+  if (!(at > now)) {
+    return ''
+  }
+
+  const then = israel(at)
+  const today = israel(now)
+  const time = `${pad(then.getUTCHours())}:${pad(then.getUTCMinutes())}`
+  const isToday = then.getUTCDate() === today.getUTCDate() && then.getUTCMonth() === today.getUTCMonth()
+
+  return rtl(isToday ? `עד ${time}` : `עד ${DAYS[then.getUTCDay()]} ${time}`)
+}
+
+const tokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}K` : String(n))
+
+export const register: Register = on => {
+  // Which units already raised their toast, so one crossing toasts once.
+  const alerted: Record<string, boolean> = {}
+
+  // True the first time a unit is at or past its threshold; armed again once it drops below.
+  const crossed = (key: string, percent: number, at: number) => {
+    const isNew = percent >= at && !alerted[key]
+    alerted[key] = percent >= at
+
+    return isNew
+  }
+
+  on('session.start', async ($, e, next) => {
+    const result = await next(e)
+    const usage = await $.session.usage()
+    const first: Reading = { context: usage.context, limits: usage.rateLimits }
+    await update($, reading, () => first)
+
+    return result
+  })
+
+  on('session.measure', async ($, e, next) => {
+    const latest: Reading = { context: e.context, limits: e.rateLimits }
+    await update($, reading, () => latest)
+
+    if (e.context.percent !== undefined && crossed('context', e.context.percent, 80)) {
+      $.ui.toast(rtl(`הקשר: ${Math.round(e.context.percent)}%`))
+    }
+
+    for (const limit of e.rateLimits) {
+      if (crossed(limit.kind, limit.percentUsed, 90)) {
+        $.ui.toast(rtl(`${LABELS[limit.kind] ?? limit.kind}: ${Math.round(limit.percentUsed)}%`))
+      }
+    }
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const current = await read($, reading)
+
+    if (e.props.hasSurvey || current === null) {
+      return next(e)
+    }
+
+    const { Box, Text } = $.ui.resolve(e)
+    const now = await $.clock.now()
+    const limits: Limit[] = [...current.limits].sort((a, b) => rank(a.kind) - rank(b.kind))
+    const percent = current.context.percent
+
+    // Right to left: the band starts at the right edge, each meter reads label, bar, percent,
+    // note from right to left, and its bar fills from the right.
+    const meter = (key: string, label: string, value: number, color: string, note: string) => {
+      const cells = bar(value)
+
+      return (
+        <Box key={key} gap={1} flexDirection="row-reverse">
+          <Text dimColor>{label}</Text>
+          <Box flexDirection="row-reverse">
+            <Text color={color}>{cells.on}</Text>
+            <Text dimColor>{cells.off}</Text>
+          </Box>
+          <Text color={color} bold>
+            {Math.round(value)}%
+          </Text>
+          {note ? <Text dimColor>{note}</Text> : null}
+        </Box>
+      )
+    }
+
+    return (
+      <Box columnGap={2} rowGap={0} flexWrap="wrap" flexDirection="row-reverse">
+        {percent === undefined
+          ? null
+          : meter(
+              'context',
+              'הקשר',
+              percent,
+              tone(percent, 50, 75),
+              current.context.tokens === undefined
+                ? ''
+                : `${tokens(current.context.tokens)}/${tokens(current.context.window)}`,
+            )}
+        {limits.map(limit =>
+          meter(
+            limit.kind,
+            LABELS[limit.kind] ?? limit.kind,
+            limit.percentUsed,
+            tone(limit.percentUsed, 60, 85),
+            resetAt(limit.resetsAt, now),
+          ),
+        )}
+      </Box>
+    )
+  })
+}
