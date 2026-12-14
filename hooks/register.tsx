@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { Register, Timer } from 'claude-code'
 
 import type { Limit, Reading } from '../types'
 
@@ -110,6 +110,9 @@ export const register: Register = on => {
   // Which units already raised their toast, so one crossing toasts once.
   const alerted: Record<string, boolean> = {}
 
+  // Draws the band again at the next reset, so a session left open shows the reset on time.
+  let resetTimer: Timer | undefined
+
   // True the first time a unit is at or past its threshold; armed again once it drops below.
   const crossed = (key: string, percent: number, at: number) => {
     const isNew = percent >= at && !alerted[key]
@@ -160,10 +163,17 @@ export const register: Register = on => {
     const percent = current === null ? undefined : contextPercent(current.context)
     const mode = modeName ? (MODES[modeName] ?? modeName.toUpperCase()) : undefined
 
+    const upcoming = limits.map(limit => (limit.resetsAt ? Date.parse(limit.resetsAt) : NaN)).filter(at => at > now)
+    resetTimer?.cancel()
+    resetTimer = upcoming.length
+      ? $.clock.after(Math.min(...upcoming) - now + 1000, () => $.ui.invalidate('ui.render'))
+      : undefined
+
     // Right to left: the band starts at the right edge, each meter reads label, bar, percent,
     // note from right to left, and its bar fills from the right.
-    const meter = (key: string, label: string, value: number, color: string, note: string) => {
-      const cells = bar(value)
+    // `value` null: the reading is stale (its limit has reset since), so no number is shown.
+    const meter = (key: string, label: string, value: number | null, color: string, note: string) => {
+      const cells = bar(value ?? 0)
 
       return (
         <Box key={key} gap={1} flexDirection="row-reverse" flexShrink={1} minWidth={0}>
@@ -184,9 +194,15 @@ export const register: Register = on => {
               {cells.off}
             </Text>
           </Box>
-          <Text color={color} bold wrap="truncate-end">
-            {Math.round(value)}%
-          </Text>
+          {value === null ? (
+            <Text dimColor bold wrap="truncate-end">
+              ?
+            </Text>
+          ) : (
+            <Text color={color} bold wrap="truncate-end">
+              {Math.round(value)}%
+            </Text>
+          )}
           {note ? (
             <Box flexShrink={1} minWidth={0} overflow="hidden">
               <Text dimColor wrap="truncate-end">
@@ -217,16 +233,25 @@ export const register: Register = on => {
                 ? ''
                 : `${tokens(current.context.tokens)}/${tokens(budget(current.context.window))}`,
             ),
-      ...limits.map(limit =>
-        meter(
+      ...limits.map(limit => {
+        const label = LABELS[limit.kind] ?? limit.kind
+        // The band hears usage only at session start and after each answer: a session left open
+        // past a reset still holds the old figure, so show that it has reset instead.
+        const at = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
+
+        if (at <= now) {
+          return meter(limit.kind, label, null, GREEN, 'התאפס')
+        }
+
+        return meter(
           limit.kind,
-          LABELS[limit.kind] ?? limit.kind,
+          label,
           limit.percentUsed,
           tone(limit.percentUsed, 60, 85),
           // A reset time says nothing while nothing is used.
           Math.round(limit.percentUsed) === 0 ? '' : resetAt(limit.resetsAt, now),
-        ),
-      ),
+        )
+      }),
     ].filter(item => item !== null)
 
     // One line always, with a thin divider between items so each note stays with its own meter.
