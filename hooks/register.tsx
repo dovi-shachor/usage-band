@@ -96,14 +96,14 @@ const contextPercent = (context: Reading['context']) => {
   return used === undefined || !(context.window > 0) ? undefined : (used / budget(context.window)) * 100
 }
 
-// The session's permission mode, as a short tag and its color.
-const MODES: Record<string, { tag: string; color: string }> = {
-  plan: { tag: 'PLAN', color: '#3d7fd9' },
-  auto: { tag: 'AUTO', color: '#8a5cf5' },
-  bypassPermissions: { tag: 'BYPASS', color: RED },
-  acceptEdits: { tag: 'EDITS', color: AMBER },
-  dontAsk: { tag: 'DONT-ASK', color: AMBER },
-  default: { tag: 'ASK', color: '#888888' },
+// The session's permission mode, as a short tag.
+const MODES: Record<string, string> = {
+  plan: 'PLAN',
+  auto: 'AUTO',
+  bypassPermissions: 'BYPASS',
+  acceptEdits: 'EDITS',
+  dontAsk: 'DONT-ASK',
+  default: 'ASK',
 }
 
 export const register: Register = on => {
@@ -158,7 +158,7 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const limits: Limit[] = current === null ? [] : [...current.limits].sort((a, b) => rank(a.kind) - rank(b.kind))
     const percent = current === null ? undefined : contextPercent(current.context)
-    const mode = modeName ? (MODES[modeName] ?? { tag: modeName.toUpperCase(), color: '#888888' }) : undefined
+    const mode = modeName ? (MODES[modeName] ?? modeName.toUpperCase()) : undefined
 
     // Right to left: the band starts at the right edge, each meter reads label, bar, percent,
     // note from right to left, and its bar fills from the right.
@@ -183,8 +183,8 @@ export const register: Register = on => {
     return (
       <Box columnGap={2} rowGap={0} flexWrap="wrap" flexDirection="row-reverse">
         {mode ? (
-          <Text key="mode" color={mode.color} bold>
-            [{mode.tag}]
+          <Text key="mode" size="footnote" weight="semibold">
+            {mode}
           </Text>
         ) : null}
         {percent === undefined || current === null
