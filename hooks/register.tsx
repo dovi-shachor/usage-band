@@ -84,6 +84,28 @@ const resetAt = (resetsAt: string | undefined, now: number) => {
 
 const tokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}K` : String(n))
 
+// Context is compacted at about 400K, so that is the real ceiling, even in a 1M window.
+const COMPACT_AT = 400_000
+
+const budget = (window: number) => Math.min(window, COMPACT_AT)
+
+// Tokens used as a share of the budget, not of the whole window; may pass 100.
+const contextPercent = (context: Reading['context']) => {
+  const used = context.tokens ?? (context.percent === undefined ? undefined : (context.percent / 100) * context.window)
+
+  return used === undefined || !(context.window > 0) ? undefined : (used / budget(context.window)) * 100
+}
+
+// The session's permission mode, as a short tag and its color.
+const MODES: Record<string, { tag: string; color: string }> = {
+  plan: { tag: 'PLAN', color: '#3d7fd9' },
+  auto: { tag: 'AUTO', color: '#8a5cf5' },
+  bypassPermissions: { tag: 'BYPASS', color: RED },
+  acceptEdits: { tag: 'EDITS', color: AMBER },
+  dontAsk: { tag: 'DONT-ASK', color: AMBER },
+  default: { tag: 'ASK', color: '#888888' },
+}
+
 export const register: Register = on => {
   // Which units already raised their toast, so one crossing toasts once.
   const alerted: Record<string, boolean> = {}
@@ -109,8 +131,10 @@ export const register: Register = on => {
     const latest: Reading = { context: e.context, limits: e.rateLimits }
     await update($, reading, () => latest)
 
-    if (e.context.percent !== undefined && crossed('context', e.context.percent, 80)) {
-      $.ui.toast(rtl(`הקשר: ${Math.round(e.context.percent)}%`))
+    const percent = contextPercent(e.context)
+
+    if (percent !== undefined && crossed('context', percent, 80)) {
+      $.ui.toast(rtl(`הקשר: ${Math.round(percent)}% מתוך ${tokens(budget(e.context.window))} — כדאי /compact`))
     }
 
     for (const limit of e.rateLimits) {
@@ -124,15 +148,17 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const current = await read($, reading)
+    const { value: modeName } = await $.state.get({ plugin: 'engine', key: 'mode' } as const)
 
-    if (e.props.hasSurvey || current === null) {
+    if (e.props.hasSurvey || (current === null && !modeName)) {
       return next(e)
     }
 
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
-    const limits: Limit[] = [...current.limits].sort((a, b) => rank(a.kind) - rank(b.kind))
-    const percent = current.context.percent
+    const limits: Limit[] = current === null ? [] : [...current.limits].sort((a, b) => rank(a.kind) - rank(b.kind))
+    const percent = current === null ? undefined : contextPercent(current.context)
+    const mode = modeName ? (MODES[modeName] ?? { tag: modeName.toUpperCase(), color: '#888888' }) : undefined
 
     // Right to left: the band starts at the right edge, each meter reads label, bar, percent,
     // note from right to left, and its bar fills from the right.
@@ -156,16 +182,21 @@ export const register: Register = on => {
 
     return (
       <Box columnGap={2} rowGap={0} flexWrap="wrap" flexDirection="row-reverse">
-        {percent === undefined
+        {mode ? (
+          <Text key="mode" color={mode.color} bold>
+            [{mode.tag}]
+          </Text>
+        ) : null}
+        {percent === undefined || current === null
           ? null
           : meter(
               'context',
               'הקשר',
               percent,
-              tone(percent, 50, 75),
+              tone(percent, 50, 80),
               current.context.tokens === undefined
                 ? ''
-                : `${tokens(current.context.tokens)}/${tokens(current.context.window)}`,
+                : `${tokens(current.context.tokens)}/${tokens(budget(current.context.window))}`,
             )}
         {limits.map(limit =>
           meter(
