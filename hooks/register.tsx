@@ -79,7 +79,7 @@ const resetAt = (resetsAt: string | undefined, now: number) => {
   const time = `${pad(then.getUTCHours())}:${pad(then.getUTCMinutes())}`
   const isToday = then.getUTCDate() === today.getUTCDate() && then.getUTCMonth() === today.getUTCMonth()
 
-  return isToday ? `עד ${time}` : `עד ${DAYS[then.getUTCDay()]} ${time}`
+  return isToday ? time : `${DAYS[then.getUTCDay()]} ${time}`
 }
 
 const tokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}K` : String(n))
@@ -166,25 +166,45 @@ export const register: Register = on => {
       const cells = bar(value)
 
       return (
-        <Box key={key} gap={1} flexDirection="row-reverse">
-          <Text dimColor>{rtl(label)}</Text>
-          <Box flexDirection="row-reverse">
-            <Text color={color}>{cells.on}</Text>
-            <Text dimColor>{cells.off}</Text>
+        <Box key={key} gap={1} flexDirection="row-reverse" flexShrink={1} minWidth={0}>
+          {/* Word by word, laid out right to left, so "5 שעות" keeps its digit first on any surface. */}
+          {/* Nothing here may wrap: where room runs out the note is cut with an ellipsis. */}
+          <Box gap={1} flexDirection="row-reverse" flexShrink={0}>
+            {label.split(' ').map((word, i) => (
+              <Text key={String(i)} dimColor wrap="truncate-end">
+                {word}
+              </Text>
+            ))}
           </Box>
-          <Text color={color} bold>
+          <Box flexDirection="row-reverse" flexShrink={0}>
+            <Text color={color} wrap="truncate-end">
+              {cells.on}
+            </Text>
+            <Text dimColor wrap="truncate-end">
+              {cells.off}
+            </Text>
+          </Box>
+          <Text color={color} bold wrap="truncate-end">
             {Math.round(value)}%
           </Text>
-          {note ? <Text dimColor>{rtl(`(${note})`)}</Text> : null}
+          {note ? (
+            <Box flexShrink={1} minWidth={0} overflow="hidden">
+              <Text dimColor wrap="truncate-end">
+                {rtl(`(${note})`)}
+              </Text>
+            </Box>
+          ) : null}
         </Box>
       )
     }
 
     const items = [
       mode ? (
-        <Text key="mode" size="footnote" weight="semibold">
-          {mode}
-        </Text>
+        <Box key="mode" flexShrink={0}>
+          <Text size="footnote" weight="semibold">
+            {mode}
+          </Text>
+        </Box>
       ) : null,
       percent === undefined || current === null
           ? null
@@ -211,14 +231,14 @@ export const register: Register = on => {
 
     // One line always, with a thin divider between items so each note stays with its own meter.
     return (
-      <Box columnGap={1} flexWrap="nowrap" flexDirection="row-reverse">
+      <Box columnGap={1} flexWrap="nowrap" flexDirection="row-reverse" overflow="hidden">
         {items.flatMap((item, i) =>
           i === 0
             ? [item]
             : [
-                <Text key={`divider-${i}`} dimColor>
-                  │
-                </Text>,
+                <Box key={`divider-${i}`} flexShrink={0}>
+                  <Text dimColor>│</Text>
+                </Box>,
                 item,
               ],
         )}
