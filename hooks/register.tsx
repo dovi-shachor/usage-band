@@ -13,7 +13,7 @@ const RED = '#d9382e'
 const rtl = (text: string) => `⁧${text}⁩`
 
 const LABELS: Record<string, string> = {
-  five_hour: 'חמש שעות',
+  five_hour: '5 שעות',
   seven_day: 'שבועי',
   seven_day_opus: 'שבועי Opus',
   seven_day_sonnet: 'שבועי Sonnet',
@@ -79,7 +79,7 @@ const resetAt = (resetsAt: string | undefined, now: number) => {
   const time = `${pad(then.getUTCHours())}:${pad(then.getUTCMinutes())}`
   const isToday = then.getUTCDate() === today.getUTCDate() && then.getUTCMonth() === today.getUTCMonth()
 
-  return rtl(isToday ? `עד ${time}` : `עד ${DAYS[then.getUTCDay()]} ${time}`)
+  return isToday ? `עד ${time}` : `עד ${DAYS[then.getUTCDay()]} ${time}`
 }
 
 const tokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}K` : String(n))
@@ -167,7 +167,7 @@ export const register: Register = on => {
 
       return (
         <Box key={key} gap={1} flexDirection="row-reverse">
-          <Text dimColor>{label}</Text>
+          <Text dimColor>{rtl(label)}</Text>
           <Box flexDirection="row-reverse">
             <Text color={color}>{cells.on}</Text>
             <Text dimColor>{cells.off}</Text>
@@ -175,19 +175,18 @@ export const register: Register = on => {
           <Text color={color} bold>
             {Math.round(value)}%
           </Text>
-          {note ? <Text dimColor>{note}</Text> : null}
+          {note ? <Text dimColor>{rtl(`(${note})`)}</Text> : null}
         </Box>
       )
     }
 
-    return (
-      <Box columnGap={2} rowGap={0} flexWrap="wrap" flexDirection="row-reverse">
-        {mode ? (
-          <Text key="mode" size="footnote" weight="semibold">
-            {mode}
-          </Text>
-        ) : null}
-        {percent === undefined || current === null
+    const items = [
+      mode ? (
+        <Text key="mode" size="footnote" weight="semibold">
+          {mode}
+        </Text>
+      ) : null,
+      percent === undefined || current === null
           ? null
           : meter(
               'context',
@@ -197,15 +196,31 @@ export const register: Register = on => {
               current.context.tokens === undefined
                 ? ''
                 : `${tokens(current.context.tokens)}/${tokens(budget(current.context.window))}`,
-            )}
-        {limits.map(limit =>
-          meter(
-            limit.kind,
-            LABELS[limit.kind] ?? limit.kind,
-            limit.percentUsed,
-            tone(limit.percentUsed, 60, 85),
-            resetAt(limit.resetsAt, now),
-          ),
+            ),
+      ...limits.map(limit =>
+        meter(
+          limit.kind,
+          LABELS[limit.kind] ?? limit.kind,
+          limit.percentUsed,
+          tone(limit.percentUsed, 60, 85),
+          // A reset time says nothing while nothing is used.
+          Math.round(limit.percentUsed) === 0 ? '' : resetAt(limit.resetsAt, now),
+        ),
+      ),
+    ].filter(item => item !== null)
+
+    // One line always, with a thin divider between items so each note stays with its own meter.
+    return (
+      <Box columnGap={1} flexWrap="nowrap" flexDirection="row-reverse">
+        {items.flatMap((item, i) =>
+          i === 0
+            ? [item]
+            : [
+                <Text key={`divider-${i}`} dimColor>
+                  │
+                </Text>,
+                item,
+              ],
         )}
       </Box>
     )
