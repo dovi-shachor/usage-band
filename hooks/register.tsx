@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, Timer } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Limit, Reading } from '../types'
 
@@ -106,12 +106,25 @@ const MODES: Record<string, string> = {
   default: 'ASK',
 }
 
+// Draws the band again at the next reset, so a session left open shows the reset on time.
+// Armed from the session hooks, never while drawing: a render hook whose calls stay pending is skipped.
+let resetTimer: Timer | undefined
+
+async function armReset($: EngineInterface, limits: readonly Limit[]) {
+  const now = await $.clock.now()
+  const upcoming = limits.map(limit => (limit.resetsAt ? Date.parse(limit.resetsAt) : NaN)).filter(at => at > now)
+  resetTimer?.cancel()
+  resetTimer = upcoming.length
+    ? $.clock.after(Math.min(...upcoming) - now + 1000, () => {
+        $.ui.invalidate('ui.render')
+        void armReset($, limits)
+      })
+    : undefined
+}
+
 export const register: Register = on => {
   // Which units already raised their toast, so one crossing toasts once.
   const alerted: Record<string, boolean> = {}
-
-  // Draws the band again at the next reset, so a session left open shows the reset on time.
-  let resetTimer: Timer | undefined
 
   // True the first time a unit is at or past its threshold; armed again once it drops below.
   const crossed = (key: string, percent: number, at: number) => {
@@ -126,6 +139,7 @@ export const register: Register = on => {
     const usage = await $.session.usage()
     const first: Reading = { context: usage.context, limits: usage.rateLimits }
     await update($, reading, () => first)
+    await armReset($, first.limits)
 
     return result
   })
@@ -133,6 +147,7 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     const latest: Reading = { context: e.context, limits: e.rateLimits }
     await update($, reading, () => latest)
+    await armReset($, latest.limits)
 
     const percent = contextPercent(e.context)
 
@@ -162,12 +177,6 @@ export const register: Register = on => {
     const limits: Limit[] = current === null ? [] : [...current.limits].sort((a, b) => rank(a.kind) - rank(b.kind))
     const percent = current === null ? undefined : contextPercent(current.context)
     const mode = modeName ? (MODES[modeName] ?? modeName.toUpperCase()) : undefined
-
-    const upcoming = limits.map(limit => (limit.resetsAt ? Date.parse(limit.resetsAt) : NaN)).filter(at => at > now)
-    resetTimer?.cancel()
-    resetTimer = upcoming.length
-      ? $.clock.after(Math.min(...upcoming) - now + 1000, () => $.ui.invalidate('ui.render'))
-      : undefined
 
     // Right to left: the band starts at the right edge, each meter reads label, bar, percent,
     // note from right to left, and its bar fills from the right.
