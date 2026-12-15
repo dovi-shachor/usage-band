@@ -31,13 +31,33 @@ const rank = (kind: string) => {
 const tone = (percent: number, amberAt: number, redAt: number) =>
   percent >= redAt ? RED : percent >= amberAt ? AMBER : GREEN
 
-const CELLS = 5
+const bar = (percent: number, cells: number) => {
+  const filled = Math.max(0, Math.min(cells, Math.round((percent / 100) * cells)))
 
-const bar = (percent: number) => {
-  const filled = Math.max(0, Math.min(CELLS, Math.round((percent / 100) * CELLS)))
-
-  return { on: '▰'.repeat(filled), off: '▱'.repeat(CELLS - filled) }
+  return { on: '▰'.repeat(filled), off: '▱'.repeat(cells - filled) }
 }
+
+type Size = 'body' | 'footnote' | 'caption'
+
+// One way to draw the whole band on one line.
+type Fit = { gap: number; size: Size; mode: Size; cells: number; notes: 'all' | 'resets' | 'none' }
+
+// From the roomiest to the tightest: the band draws the first that fits whole, so nothing is ever cut.
+// Spacing goes first, then the mode tag, then the bars, then the text size, and last whole notes:
+// shorter bars before smaller text, so the text stays as large as the room allows.
+const FITS: readonly Fit[] = [
+  { gap: 1, size: 'body', mode: 'footnote', cells: 5, notes: 'all' },
+  { gap: 0.75, size: 'body', mode: 'footnote', cells: 5, notes: 'all' },
+  { gap: 0.5, size: 'body', mode: 'footnote', cells: 5, notes: 'all' },
+  { gap: 0.5, size: 'body', mode: 'caption', cells: 5, notes: 'all' },
+  ...(['body', 'footnote', 'caption'] as const).flatMap(size =>
+    [5, 4, 3]
+      .filter(cells => size !== 'body' || cells < 5)
+      .map(cells => ({ gap: 0.5, size, mode: 'caption' as const, cells, notes: 'all' as const })),
+  ),
+  { gap: 0.5, size: 'caption', mode: 'caption', cells: 3, notes: 'resets' },
+  { gap: 0.5, size: 'caption', mode: 'caption', cells: 3, notes: 'none' },
+]
 
 const DAYS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳']
 
@@ -181,40 +201,83 @@ export const register: Register = on => {
     // Right to left: the band starts at the right edge, each meter reads label, bar, percent,
     // note from right to left, and its bar fills from the right.
     // `value` null: the reading is stale (its limit has reset since), so no number is shown.
-    const meter = (key: string, label: string, value: number | null, color: string, note: string) => {
-      const cells = bar(value ?? 0)
+    type Meter = { key: string; label: string; value: number | null; color: string; note: string }
+
+    const meters: Meter[] = []
+
+    if (percent !== undefined && current !== null) {
+      const { tokens: used, window } = current.context
+      meters.push({
+        key: 'context',
+        label: 'הקשר',
+        value: percent,
+        color: tone(percent, 50, 80),
+        note: used === undefined ? '' : `${tokens(used)}/${tokens(budget(window))}`,
+      })
+    }
+
+    for (const limit of limits) {
+      const label = LABELS[limit.kind] ?? limit.kind
+      // The band hears usage only at session start and after each answer: a session left open
+      // past a reset still holds the old figure, so show that it has reset instead.
+      const at = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
+
+      meters.push(
+        at <= now
+          ? { key: limit.kind, label, value: null, color: GREEN, note: 'התאפס' }
+          : {
+              key: limit.kind,
+              label,
+              value: limit.percentUsed,
+              color: tone(limit.percentUsed, 60, 85),
+              // A reset time says nothing while nothing is used.
+              note: Math.round(limit.percentUsed) === 0 ? '' : resetAt(limit.resetsAt, now),
+            },
+      )
+    }
+
+    // The terminal has whole cells only.
+    const space = (gap: number) => (e.surface === 'terminal' ? 1 : gap)
+
+    // Elsewhere a row is the code font's, which may be lower than a line of text: leave it room.
+    const height = e.surface === 'terminal' ? 1 : 1.25
+
+    const meter = ({ key, label, value, color, note }: Meter, fit: Fit) => {
+      const cells = bar(value ?? 0, fit.cells)
+      const isNoted = note !== '' && (fit.notes === 'all' || (fit.notes === 'resets' && key !== 'context'))
 
       return (
-        <Box key={key} gap={1} flexDirection="row-reverse" flexShrink={1} minWidth={0}>
+        <Box key={key} columnGap={space(fit.gap)} flexDirection="row-reverse" flexShrink={0}>
           {/* Word by word, laid out right to left, so "5 שעות" keeps its digit first on any surface. */}
-          {/* Nothing here may wrap: where room runs out the note is cut with an ellipsis. */}
-          <Box gap={1} flexDirection="row-reverse" flexShrink={0}>
-            {label.split(' ').map((word, i) => (
-              <Text key={String(i)} dimColor wrap="truncate-end">
+          {label.split(' ').map((word, i) => (
+            <Box key={`word-${i}`} flexShrink={0}>
+              <Text size={fit.size} dimColor>
                 {word}
               </Text>
-            ))}
-          </Box>
+            </Box>
+          ))}
           <Box flexDirection="row-reverse" flexShrink={0}>
-            <Text color={color} wrap="truncate-end">
+            <Text size={fit.size} color={color}>
               {cells.on}
             </Text>
-            <Text dimColor wrap="truncate-end">
+            <Text size={fit.size} dimColor>
               {cells.off}
             </Text>
           </Box>
-          {value === null ? (
-            <Text dimColor bold wrap="truncate-end">
-              ?
-            </Text>
-          ) : (
-            <Text color={color} bold wrap="truncate-end">
-              {Math.round(value)}%
-            </Text>
-          )}
-          {note ? (
-            <Box flexShrink={1} minWidth={0} overflow="hidden">
-              <Text dimColor wrap="truncate-end">
+          <Box flexShrink={0}>
+            {value === null ? (
+              <Text size={fit.size} dimColor bold>
+                ?
+              </Text>
+            ) : (
+              <Text size={fit.size} color={color} bold>
+                {Math.round(value)}%
+              </Text>
+            )}
+          </Box>
+          {isNoted ? (
+            <Box flexShrink={0}>
+              <Text size={fit.size} dimColor>
                 {rtl(`(${note})`)}
               </Text>
             </Box>
@@ -223,60 +286,71 @@ export const register: Register = on => {
       )
     }
 
-    const items = [
-      mode ? (
-        <Box key="mode" flexShrink={0}>
-          <Text size="footnote" weight="semibold">
-            {mode}
-          </Text>
+    // The whole band drawn one way, with a thin divider between items so each note stays with its meter.
+    const line = (fit: Fit) => {
+      const items = [
+        mode ? (
+          <Box key="mode" flexShrink={0}>
+            <Text size={fit.mode} weight="semibold">
+              {mode}
+            </Text>
+          </Box>
+        ) : null,
+        ...meters.map(item => meter(item, fit)),
+      ].filter(item => item !== null)
+
+      return items.flatMap((item, i) =>
+        i === 0
+          ? [item]
+          : [
+              <Box key={`divider-${i}`} flexShrink={0}>
+                <Text size={fit.size} dimColor>
+                  │
+                </Text>
+              </Box>,
+              item,
+            ],
+      )
+    }
+
+    // The layout itself picks the fit, so no width is measured and a resize needs no redraw.
+    // A one-row window over a wrapping row holds the next fit's window (no width, may grow) and the
+    // line at its full width. Where the line fits, it stands beside that window and takes all the room.
+    // Where it does not, it wraps to the second row, out of sight, and the next fit's window opens.
+    // One level per fit, as a tree may be only so deep.
+    const band = (at: number, isSpare: boolean): ReturnType<typeof line>[number] => {
+      const fit = FITS[at]!
+      const whole = (
+        <Box
+          key="whole"
+          columnGap={space(fit.gap)}
+          flexWrap="nowrap"
+          flexDirection="row-reverse"
+          alignItems="center"
+          flexShrink={0}
+          flexGrow={9999}
+          minHeight={height}
+        >
+          {line(fit)}
         </Box>
-      ) : null,
-      percent === undefined || current === null
-          ? null
-          : meter(
-              'context',
-              'הקשר',
-              percent,
-              tone(percent, 50, 80),
-              current.context.tokens === undefined
-                ? ''
-                : `${tokens(current.context.tokens)}/${tokens(budget(current.context.window))}`,
-            ),
-      ...limits.map(limit => {
-        const label = LABELS[limit.kind] ?? limit.kind
-        // The band hears usage only at session start and after each answer: a session left open
-        // past a reset still holds the old figure, so show that it has reset instead.
-        const at = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
+      )
 
-        if (at <= now) {
-          return meter(limit.kind, label, null, GREEN, 'התאפס')
-        }
+      return (
+        <Box
+          key={isSpare ? 'spare' : 'band'}
+          flexDirection="row-reverse"
+          flexWrap="wrap"
+          height={height}
+          rowGap={1}
+          overflow="hidden"
+          {...(isSpare ? { width: 0, minWidth: 0, flexGrow: 1 } : {})}
+        >
+          {at === FITS.length - 1 ? null : band(at + 1, true)}
+          {whole}
+        </Box>
+      )
+    }
 
-        return meter(
-          limit.kind,
-          label,
-          limit.percentUsed,
-          tone(limit.percentUsed, 60, 85),
-          // A reset time says nothing while nothing is used.
-          Math.round(limit.percentUsed) === 0 ? '' : resetAt(limit.resetsAt, now),
-        )
-      }),
-    ].filter(item => item !== null)
-
-    // One line always, with a thin divider between items so each note stays with its own meter.
-    return (
-      <Box columnGap={1} flexWrap="nowrap" flexDirection="row-reverse" overflow="hidden">
-        {items.flatMap((item, i) =>
-          i === 0
-            ? [item]
-            : [
-                <Box key={`divider-${i}`} flexShrink={0}>
-                  <Text dimColor>│</Text>
-                </Box>,
-                item,
-              ],
-        )}
-      </Box>
-    )
+    return band(0, false)
   })
 }
